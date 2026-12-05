@@ -8,22 +8,13 @@ The agent includes a retry mechanism: if Pydantic validation fails,
 it re-prompts once before logging the error and moving on.
 """
 
-from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import SystemMessage, HumanMessage
 
+from src.config.llm import build_chat_llm, invoke_structured_with_retry
 from src.config.prompt_loader import load_prompt
 from src.config.settings import settings
 from src.graph.state import MediAgentState
 from src.models.patient import PatientProfile
-
-
-def _build_llm() -> ChatGoogleGenerativeAI:
-    """Build the LLM instance configured for structured extraction."""
-    return ChatGoogleGenerativeAI(
-        model=settings.llm_model,
-        temperature=settings.llm_temperature_deterministic,
-        google_api_key=settings.google_api_key,
-    )
 
 
 def intake_agent(state: MediAgentState) -> dict:
@@ -37,61 +28,75 @@ def intake_agent(state: MediAgentState) -> dict:
         state: Current graph state containing raw_case text.
 
     Returns:
-        Partial state update with patient_profile and messages.
+        Partial state update with patient_profile, retry telemetry, and messages.
     """
     raw_case = state["raw_case"]
     system_prompt = load_prompt("intake_agent")
-    llm = _build_llm()
-
-    # Use Gemini's native structured output — guarantees valid Pydantic
-    structured_llm = llm.with_structured_output(PatientProfile, method="json_schema")
+    llm = build_chat_llm(temperature=settings.llm_temperature_deterministic)
 
     messages = [
         SystemMessage(content=system_prompt),
         HumanMessage(content=f"Extract the patient profile from this clinical text:\n\n{raw_case}"),
     ]
 
-    # Attempt 1
-    try:
-        profile = structured_llm.invoke(messages)
-        return {
-            "patient_profile": profile,
-            "messages": [
-                {"role": "assistant", "content": f"[Intake Agent] Successfully extracted profile for patient: {profile.name or 'unnamed'}. Found {len(profile.medications)} medications, {len(profile.conditions)} conditions."}
-            ],
-        }
-    except Exception as e:
-        first_error = str(e)
+    profile, attempts, attempt1_valid, first_error, final_error = invoke_structured_with_retry(
+        llm=llm,
+        schema_cls=PatientProfile,
+        messages=messages,
+        retry_instruction=(
+            "Please try again, ensuring your output is a valid JSON object "
+            "matching the PatientProfile schema exactly."
+        ),
+    )
 
-    # Attempt 2: retry with explicit error feedback
-    try:
-        retry_messages = messages + [
-            HumanMessage(
-                content=(
-                    f"Your previous response could not be parsed. Error: {first_error}\n"
-                    "Please try again, ensuring your output is a valid JSON object "
-                    "matching the PatientProfile schema exactly."
-                )
-            ),
-        ]
-        profile = structured_llm.invoke(retry_messages)
+    errors = list(state.get("agent_errors", []))
+
+    if profile is not None and attempts == 1:
         return {
             "patient_profile": profile,
+            "intake_attempts": 1,
+            "intake_attempt1_valid": True,
             "messages": [
-                {"role": "assistant", "content": f"[Intake Agent] Extracted profile (retry succeeded). Found {len(profile.medications)} medications, {len(profile.conditions)} conditions."}
+                {
+                    "role": "assistant",
+                    "content": (
+                        f"[Intake Agent] Successfully extracted profile for patient: "
+                        f"{profile.name or 'unnamed'}. Found {len(profile.medications)} "
+                        f"medications, {len(profile.conditions)} conditions."
+                    ),
+                }
             ],
-            "agent_errors": [f"Intake Agent: first attempt failed ({first_error}), retry succeeded."],
         }
-    except Exception as e:
-        # Both attempts failed — log error but don't crash the pipeline
-        error_msg = f"Intake Agent failed after 2 attempts. Error 1: {first_error} | Error 2: {e}"
+
+    if profile is not None and attempts == 2:
+        errors.append(f"Intake Agent: first attempt failed ({first_error}), retry succeeded.")
         return {
-            "patient_profile": None,
+            "patient_profile": profile,
+            "intake_attempts": 2,
+            "intake_attempt1_valid": False,
             "messages": [
-                {"role": "assistant", "content": f"[Intake Agent] ❌ Failed to extract patient profile: {error_msg}"}
+                {
+                    "role": "assistant",
+                    "content": (
+                        f"[Intake Agent] Extracted profile (retry succeeded). "
+                        f"Found {len(profile.medications)} medications, {len(profile.conditions)} conditions."
+                    ),
+                }
             ],
-            "agent_errors": [error_msg],
+            "agent_errors": errors,
         }
+
+    error_msg = f"Intake Agent failed after 2 attempts. Error 1: {first_error} | Error 2: {final_error}"
+    errors.append(error_msg)
+    return {
+        "patient_profile": None,
+        "intake_attempts": 2,
+        "intake_attempt1_valid": False,
+        "messages": [
+            {"role": "assistant", "content": f"[Intake Agent] ❌ Failed to extract patient profile: {error_msg}"}
+        ],
+        "agent_errors": errors,
+    }
 
 
     

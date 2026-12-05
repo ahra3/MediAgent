@@ -1,5 +1,5 @@
 from typing import Annotated
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 
 from langgraph.graph.message import add_messages
 
@@ -26,3 +26,8 @@ class MediAgentState(TypedDict):
     clinical_report: ClinicalReport | None
     # -- System-wide error tracking --
     agent_errors: list[str]
+    # -- Retry & schema-recovery telemetry (optional for backward compatibility) --
+    intake_attempts: NotRequired[int]
+    intake_attempt1_valid: NotRequired[bool]
+    synthesis_attempts: NotRequired[int]
+    synthesis_attempt1_valid: NotRequired[bool]

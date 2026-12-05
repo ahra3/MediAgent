@@ -12,7 +12,7 @@ lists into one, weighting by rank position rather than raw scores
 
 from rank_bm25 import BM25Okapi
 
-from src.rag.ingest import get_chroma_collection, get_embedding_function
+from src.rag.ingest import get_chroma_collection, get_embedding_function, ingest_all_guidelines
 from src.config.settings import settings
 
 
@@ -32,6 +32,13 @@ class HybridRetriever:
     def __init__(self):
         """Load the ChromaDB collection and build BM25 index."""
         self.collection = get_chroma_collection()
+        if (
+            self.collection.count() == 0
+            and settings.embedding_provider.lower().strip() == "local"
+        ):
+            ingest_all_guidelines()
+            self.collection = get_chroma_collection()
+
         self.embedder = get_embedding_function()
 
         # Load all documents from ChromaDB for BM25 indexing

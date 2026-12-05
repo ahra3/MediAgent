@@ -10,9 +10,9 @@ This is the ONLY agent where we use temperature > 0 (0.3) because
 we want natural clinical language, not robotic JSON extraction.
 """
 
-from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 
+from src.config.llm import build_chat_llm, invoke_structured_with_retry
 from src.config.prompt_loader import load_prompt
 from src.config.settings import settings
 from src.graph.state import MediAgentState
@@ -91,25 +91,29 @@ def synthesis_agent(state: MediAgentState) -> dict:
     """
     system_prompt = load_prompt("synthesis_agent")
     evidence_context = _build_evidence_context(state)
-
-    llm = ChatGoogleGenerativeAI(
-        model=settings.llm_model,
-        temperature=settings.llm_temperature_creative,  # 0.3 for natural language
-        google_api_key=settings.google_api_key,
-    )
-
-    structured_llm = llm.with_structured_output(ClinicalReport, method="json_schema")
+    llm = build_chat_llm(temperature=settings.llm_temperature_creative)
 
     messages = [
         SystemMessage(content=system_prompt),
-        HumanMessage(content=f"Generate a clinical decision support report based on the following evidence:\n\n{evidence_context}"),
+        HumanMessage(
+            content=f"Generate a clinical decision support report based on the following evidence:\n\n{evidence_context}"
+        ),
     ]
 
-    # Attempt 1
-    try:
-        report = structured_llm.invoke(messages)
+    report, attempts, attempt1_valid, first_error, final_error = invoke_structured_with_retry(
+        llm=llm,
+        schema_cls=ClinicalReport,
+        messages=messages,
+        retry_instruction="Please respond with a valid JSON object matching the ClinicalReport schema.",
+    )
+
+    errors = list(state.get("agent_errors", []))
+
+    if report is not None and attempts == 1:
         return {
             "clinical_report": report,
+            "synthesis_attempts": 1,
+            "synthesis_attempt1_valid": True,
             "messages": [
                 AIMessage(
                     content=(
@@ -122,36 +126,30 @@ def synthesis_agent(state: MediAgentState) -> dict:
                 )
             ],
         }
-    except Exception as e:
-        first_error = str(e)
 
-    # Attempt 2: retry with error feedback
-    try:
-        retry_messages = messages + [
-            HumanMessage(
-                content=(
-                    f"Your previous response could not be parsed. Error: {first_error}\n"
-                    "Please respond with a valid JSON object matching the ClinicalReport schema."
-                )
-            ),
-        ]
-        report = structured_llm.invoke(retry_messages)
+    if report is not None and attempts == 2:
+        errors.append(f"Synthesis Agent: first attempt failed ({first_error}), retry succeeded.")
         return {
             "clinical_report": report,
+            "synthesis_attempts": 2,
+            "synthesis_attempt1_valid": False,
             "messages": [
                 AIMessage(content=f"[Synthesis Agent] Report generated (retry succeeded). Risk: {report.risk_level}.")
             ],
-            "agent_errors": [f"Synthesis Agent: first attempt failed ({first_error}), retry succeeded."],
+            "agent_errors": errors,
         }
-    except Exception as e:
-        error_msg = f"Synthesis Agent failed after 2 attempts. Error 1: {first_error} | Error 2: {e}"
-        return {
-            "clinical_report": None,
-            "messages": [
-                AIMessage(content=f"[Synthesis Agent]  Failed to generate report: {error_msg}")
-            ],
-            "agent_errors": [error_msg],
-        }
+
+    error_msg = f"Synthesis Agent failed after 2 attempts. Error 1: {first_error} | Error 2: {final_error}"
+    errors.append(error_msg)
+    return {
+        "clinical_report": None,
+        "synthesis_attempts": 2,
+        "synthesis_attempt1_valid": False,
+        "messages": [
+            AIMessage(content=f"[Synthesis Agent]  Failed to generate report: {error_msg}")
+        ],
+        "agent_errors": errors,
+    }
 
 
 # --- CLI test ---

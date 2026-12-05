@@ -5,13 +5,20 @@ from pydantic_settings import BaseSettings
 
 class Settings (BaseSettings):
     # --- LLM Configuration ---
+    llm_provider: str = "google"  # "google" | "openai_compat" (vLLM / Ollama / LM Studio)
     llm_model: str = "gemini-3.1-flash-lite"
+    llm_base_url: str = "http://localhost:8000/v1"
+    llm_api_key: str = "not-needed"
+    structured_output_method: str = "auto"  # "auto" | "json_schema" | "prompt_json"
+    llm_max_tokens: int = 2048
     llm_temperature_deterministic: float = 0.0  # Intake + DDI agents (need consistency)
     llm_temperature_creative: float = 0.3  # Synthesis agent (natural language)
    
    
     # --- Embedding Configuration ---
+    embedding_provider: str = "google"  # "google" | "local"
     embedding_model: str = "gemini-embedding-001"
+    local_embedding_model: str = "BAAI/bge-small-en-v1.5"
   
     # --- API Keys ---
     google_api_key: str = ""  # Loaded from .env via GOOGLE_API_KEY

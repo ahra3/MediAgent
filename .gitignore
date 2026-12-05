@@ -11,5 +11,6 @@ wheels/
 .env
 *.pyc
 data/vectorstore/
+data/test_cases/*checkpoint.jsonl
 eval/results/
 .uv/

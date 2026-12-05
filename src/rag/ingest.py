@@ -15,7 +15,6 @@ import re
 from pathlib import Path
 
 import chromadb
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
 from src.config.settings import settings
 
@@ -23,20 +22,48 @@ from src.config.settings import settings
 # --- ChromaDB setup ---
 CHROMA_PERSIST_DIR = settings.data_dir / "vectorstore"
 COLLECTION_NAME = "clinical_guidelines"
+LOCAL_COLLECTION_NAME = "clinical_guidelines_local"
+
+
+class LocalSentenceTransformerEmbeddings:
+    """Zero-cost local embedding wrapper using sentence-transformers."""
+
+    def __init__(self, model_name: str):
+        from sentence_transformers import SentenceTransformer
+
+        self.model = SentenceTransformer(model_name)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        vectors = self.model.encode(texts, normalize_embeddings=True)
+        return [v.tolist() for v in vectors]
+
+    def embed_query(self, text: str) -> list[float]:
+        vector = self.model.encode([text], normalize_embeddings=True)[0]
+        return vector.tolist()
 
 
 def get_chroma_collection() -> chromadb.Collection:
     """Get or create the ChromaDB collection for clinical guidelines."""
     client = chromadb.PersistentClient(path=str(CHROMA_PERSIST_DIR))
+    name = (
+        LOCAL_COLLECTION_NAME
+        if settings.embedding_provider.lower().strip() == "local"
+        else COLLECTION_NAME
+    )
     collection = client.get_or_create_collection(
-        name=COLLECTION_NAME,
+        name=name,
         metadata={"description": "Clinical guideline chunks for MediAgent RAG"},
     )
     return collection
 
 
-def get_embedding_function() -> GoogleGenerativeAIEmbeddings:
-    """Create the embedding function using Google's text-embedding model."""
+def get_embedding_function():
+    """Create the configured embedding function (Google Gemini or local SentenceTransformer)."""
+    if settings.embedding_provider.lower().strip() == "local":
+        return LocalSentenceTransformerEmbeddings(settings.local_embedding_model)
+
+    from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
     return GoogleGenerativeAIEmbeddings(
         model=f"models/{settings.embedding_model}",
         google_api_key=settings.google_api_key,
@@ -300,7 +327,12 @@ def ingest_all_guidelines() -> dict:
     print(f"\nTotal chunks: {len(all_chunks)}")
 
     # Embed and store
-    print("\nEmbedding chunks with Google text-embedding-004...")
+    provider_label = (
+        f"local {settings.local_embedding_model}"
+        if settings.embedding_provider.lower().strip() == "local"
+        else f"Google {settings.embedding_model}"
+    )
+    print(f"\nEmbedding chunks with {provider_label}...")
     embedder = get_embedding_function()
 
     texts = [c["text"] for c in all_chunks]
