@@ -464,6 +464,10 @@ def evaluate_all(args: argparse.Namespace) -> None:
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     all_results: list[dict] = []
+    run_start = time.time()
+    newly_run = 0
+    total_to_run = sum(1 for i, c in enumerate(cases) if c.get("case_id", f"TC-{i + 1:03d}") not in completed_by_id)
+    print(f"Pending cases to run: {total_to_run}/{len(cases)}", flush=True)
 
     with open(checkpoint_path, "a", encoding="utf-8") as ckpt_f:
         for i, case in enumerate(cases):
@@ -508,14 +512,36 @@ def evaluate_all(args: argparse.Namespace) -> None:
                 all_results.append(scores)
                 ckpt_f.write(json.dumps(scores, ensure_ascii=False) + "\n")
                 ckpt_f.flush()
-                print(f"OK ({run_result['timings']['total']:.1f}s | bucket={scores['failure_bucket']})")
+                print(f"OK ({run_result['timings']['total']:.1f}s | bucket={scores['failure_bucket']})", flush=True)
 
             except Exception as e:
-                print(f"ERROR: {e}")
+                print(f"ERROR: {e}", flush=True)
                 err_rec = {"case_id": case_id, "error": str(e)}
                 all_results.append(err_rec)
                 ckpt_f.write(json.dumps(err_rec, ensure_ascii=False) + "\n")
                 ckpt_f.flush()
+
+            newly_run += 1
+            elapsed_min = (time.time() - run_start) / 60.0
+            if newly_run % 25 == 0 or newly_run == total_to_run:
+                elapsed = time.time() - run_start
+                rate = elapsed / newly_run
+                eta_min = ((total_to_run - newly_run) * rate) / 60.0
+                pct_done = (len(all_results) / len(cases)) * 100.0
+                bucket_counts = dict(Counter(r.get("failure_bucket", "error") for r in all_results))
+                print(
+                    f"[PROGRESS] {len(all_results)}/{len(cases)} ({pct_done:.1f}%) | "
+                    f"elapsed={elapsed_min:.1f}m | ETA={eta_min:.1f}m | "
+                    f"avg={rate:.1f}s/case | buckets={bucket_counts}",
+                    flush=True,
+                )
+            if args.max_minutes is not None and elapsed_min >= args.max_minutes:
+                print(
+                    f"\n[STOP] Reached --max-minutes={args.max_minutes} "
+                    f"({len(all_results)}/{len(cases)} saved). Exiting cleanly so checkpoint persists.",
+                    flush=True,
+                )
+                break
 
     summary = summarize_results(all_results, args.arm, settings.llm_model)
     print("\n" + "=" * 60)
@@ -546,6 +572,7 @@ if __name__ == "__main__":
     parser.add_argument("--structured-method", choices=["auto", "json_schema", "prompt_json"], default=None)
     parser.add_argument("--local-embeddings", action="store_true", help="Use local sentence-transformers embeddings (no Gemini API)")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--max-minutes", type=float, default=None, help="Stop cleanly after N minutes (saves checkpoint/output before Kaggle timeout)")
     parser.add_argument("--resume", action="store_true", help="Resume from .checkpoint.jsonl")
     args = parser.parse_args()
 
