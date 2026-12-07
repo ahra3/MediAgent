@@ -10,7 +10,7 @@ class Settings (BaseSettings):
     llm_base_url: str = "http://localhost:8000/v1"
     llm_api_key: str = "not-needed"
     structured_output_method: str = "auto"  # "auto" | "json_schema" | "prompt_json"
-    llm_max_tokens: int = 2048
+    llm_max_tokens: int = 3072
     llm_temperature_deterministic: float = 0.0  # Intake + DDI agents (need consistency)
     llm_temperature_creative: float = 0.3  # Synthesis agent (natural language)
    

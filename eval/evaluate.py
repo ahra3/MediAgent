@@ -463,6 +463,20 @@ def evaluate_all(args: argparse.Namespace) -> None:
         app = graph.compile(checkpointer=MemorySaver())
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path = output_path.with_suffix(".summary.json")
+
+    def _write_snapshot(reason: str) -> dict:
+        snap_summary = summarize_results(all_results, args.arm, settings.llm_model)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(all_results, f, indent=2, ensure_ascii=False)
+        with open(summary_path, "w", encoding="utf-8") as f:
+            json.dump(snap_summary, f, indent=2, ensure_ascii=False)
+        print(
+            f"[BACKUP] ({reason}) Saved {len(all_results)}/{len(cases)} results + summary -> {output_path}",
+            flush=True,
+        )
+        return snap_summary
+
     all_results: list[dict] = []
     run_start = time.time()
     newly_run = 0
@@ -523,7 +537,7 @@ def evaluate_all(args: argparse.Namespace) -> None:
 
             newly_run += 1
             elapsed_min = (time.time() - run_start) / 60.0
-            if newly_run % 25 == 0 or newly_run == total_to_run:
+            if newly_run % args.progress_every == 0 or newly_run == total_to_run:
                 elapsed = time.time() - run_start
                 rate = elapsed / newly_run
                 eta_min = ((total_to_run - newly_run) * rate) / 60.0
@@ -535,6 +549,8 @@ def evaluate_all(args: argparse.Namespace) -> None:
                     f"avg={rate:.1f}s/case | buckets={bucket_counts}",
                     flush=True,
                 )
+            if args.save_every and newly_run % args.save_every == 0:
+                _write_snapshot(f"every-{args.save_every}")
             if args.max_minutes is not None and elapsed_min >= args.max_minutes:
                 print(
                     f"\n[STOP] Reached --max-minutes={args.max_minutes} "
@@ -543,18 +559,11 @@ def evaluate_all(args: argparse.Namespace) -> None:
                 )
                 break
 
-    summary = summarize_results(all_results, args.arm, settings.llm_model)
+    summary = _write_snapshot("final")
     print("\n" + "=" * 60)
     print("SUMMARY")
     print("=" * 60)
     print(json.dumps(summary, indent=2))
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(all_results, f, indent=2, ensure_ascii=False)
-
-    summary_path = output_path.with_suffix(".summary.json")
-    with open(summary_path, "w", encoding="utf-8") as f:
-        json.dump(summary, f, indent=2, ensure_ascii=False)
 
     print(f"\nResults saved to {output_path}")
     print(f"Summary saved to {summary_path}")
@@ -572,6 +581,8 @@ if __name__ == "__main__":
     parser.add_argument("--structured-method", choices=["auto", "json_schema", "prompt_json"], default=None)
     parser.add_argument("--local-embeddings", action="store_true", help="Use local sentence-transformers embeddings (no Gemini API)")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--progress-every", type=int, default=20, help="Print [PROGRESS] + ETA summary every N newly run cases")
+    parser.add_argument("--save-every", type=int, default=50, help="Write full JSON + summary backup snapshot every N cases")
     parser.add_argument("--max-minutes", type=float, default=None, help="Stop cleanly after N minutes (saves checkpoint/output before Kaggle timeout)")
     parser.add_argument("--resume", action="store_true", help="Resume from .checkpoint.jsonl")
     args = parser.parse_args()
